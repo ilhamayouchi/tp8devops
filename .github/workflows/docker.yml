@@ -1,0 +1,68 @@
+name: Docker
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore: ['README.md', 'captures/**']
+permissions:
+  contents: read
+jobs:
+  lab:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Vérifier Docker et les images
+        run: |
+          docker --version
+          docker info
+          docker search --limit 3 nginx || echo "Recherche indisponible"
+          docker pull nginx:latest
+          docker images
+          docker run -i --name test-ubuntu ubuntu:latest /bin/bash <<< 'cat /etc/os-release'
+          docker ps -a
+          docker rm test-ubuntu
+      - name: Cycle de vie et port 8080
+        run: |
+          docker run -d --name mon-nginx -p 127.0.0.1:8080:80 nginx:latest
+          docker port mon-nginx
+          docker stop mon-nginx
+          docker ps -a
+          docker start mon-nginx
+          curl -fsS --retry 8 --retry-all-errors localhost:8080 | grep 'Welcome to nginx'
+          mkdir captures
+          google-chrome --headless --no-sandbox --window-size=960,480 --screenshot=captures/nginx.png http://localhost:8080/
+      - name: Vérifier la persistance après suppression
+        run: |
+          docker volume create mon-volume
+          launch() {
+            docker run -d --name nginx-perso -p 127.0.0.1:8081:80 -v mon-volume:/usr/share/nginx/html nginx:latest
+          }
+          launch
+          docker cp index.html nginx-perso:/usr/share/nginx/html/
+          docker stop nginx-perso
+          docker rm nginx-perso
+          launch
+          curl -fsS --retry 8 --retry-all-errors localhost:8081 | cmp - index.html
+          google-chrome --headless --no-sandbox --window-size=960,480 --screenshot=captures/volume.png http://localhost:8081/
+      - name: Montage local et variables
+        run: |
+          docker run -d --name nginx-dev -p 127.0.0.1:8082:80 -v "$PWD/site:/usr/share/nginx/html:ro" nginx:latest
+          docker run -d --name nginx-env -p 127.0.0.1:8083:80 -e NGINX_HOST=example.com -e NGINX_PORT=80 nginx:latest
+          curl -fsS --retry 8 --retry-all-errors localhost:8082 | cmp - site/index.html
+          echo test > site/live.txt
+          curl -fsS localhost:8082/live.txt | grep test
+          curl -fsS --retry 8 --retry-all-errors localhost:8083
+          docker inspect nginx-env | jq -e '.[0].Config.Env | contains(["NGINX_HOST=example.com","NGINX_PORT=80"])'
+          docker exec nginx-env nginx -t
+          docker logs nginx-env
+          docker ps
+      - uses: actions/upload-artifact@v4
+        with:
+          name: captures
+          path: captures/
+      - name: Nettoyer les ressources du TP
+        run: |
+          docker stop mon-nginx nginx-perso nginx-dev nginx-env
+          docker rm mon-nginx nginx-perso nginx-dev nginx-env
+          docker volume rm mon-volume
+          docker rmi nginx:latest
